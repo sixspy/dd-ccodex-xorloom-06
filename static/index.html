@@ -57,6 +57,9 @@
       <label style="margin-top:.8rem">十六进制 COMB 流</label>
       <textarea v-model="feed.hex" placeholder="434F4D42..."></textarea>
       <button class="btn" style="margin-top:.8rem" :disabled="loading" @click="submitFeed">投喂并解析</button>
+      <p v-if="feedResult && feedResult.tape_verdict==='xor_truncated'" class="err" style="margin-top:.8rem">
+        校验带截断 @带尾={{ feedResult.tape && feedResult.tape.tail_offset }} — 正式块已停笔，截断块隔离进废块匣
+      </p>
       <pre v-if="feedResult" style="margin-top:1rem;font-size:.8rem;overflow:auto;">{{ pretty(feedResult) }}</pre>
     </section>
 
@@ -64,12 +67,13 @@
       <h2>切削迹预览</h2>
       <button class="btn" @click="loadTraces">刷新迹列表</button>
       <table v-if="traces.length" style="margin-top:1rem">
-        <thead><tr><th>ID</th><th>主轴</th><th>齿数</th><th>预览</th><th>时间</th></tr></thead>
+        <thead><tr><th>ID</th><th>主轴</th><th>齿数</th><th>带长</th><th>预览</th><th>时间</th></tr></thead>
         <tbody>
           <tr v-for="t in traces" :key="t.id" @click="selectTrace(t)" style="cursor:pointer">
             <td>{{ t.id }}</td>
             <td>{{ t.spindle_id }}</td>
             <td>{{ t.tooth_count }}</td>
+            <td :class="tapeClass(t)">{{ tapeLabel(t) }}</td>
             <td :class="t.preview_ok ? 'ok' : 'err'">{{ t.preview_ok ? '通过' : '废' }}</td>
             <td>{{ t.created_at }}</td>
           </tr>
@@ -84,7 +88,11 @@
         <div><label>迹 ID</label><input v-model.number="formal.trace_id" type="number" /></div>
         <div><label>册号</label><input v-model="formal.book_no" /></div>
       </div>
-      <button class="btn" style="margin-top:.8rem" @click="proposeFormal">提案入册（草稿）</button>
+      <div style="margin-top:.8rem;display:flex;gap:.6rem;align-items:center">
+        <button class="btn" @click="confirmLength">确认带长</button>
+        <button class="btn" @click="proposeFormal">提案入册</button>
+      </div>
+      <p v-if="formalMsg" :class="formalOk ? 'ok' : 'err'" style="margin-top:.6rem">{{ formalMsg }}</p>
       <table v-if="formals.length" style="margin-top:1rem">
         <thead><tr><th>ID</th><th>册号</th><th>版本</th><th>状态</th></tr></thead>
         <tbody>
@@ -113,12 +121,13 @@
       <h2>温升内存板</h2>
       <button class="btn" @click="loadHeat">刷新采样</button>
       <table v-if="heat.length" style="margin-top:1rem">
-        <thead><tr><th>织机</th><th>内存KB</th><th>阈</th><th>齐套绿</th><th>XOR摘要</th></tr></thead>
+        <thead><tr><th>织机</th><th>内存KB</th><th>阈</th><th>带长</th><th>齐套绿</th><th>XOR摘要</th></tr></thead>
         <tbody>
           <tr v-for="h in heat" :key="h.id">
             <td>{{ h.loom_id }}</td>
             <td>{{ h.mem_kb }}</td>
             <td>{{ h.threshold_kb }}</td>
+            <td :class="h.tape_verdict==='xor_truncated' ? 'err' : 'ok'">{{ heatTapeLabel(h) }}</td>
             <td :class="h.kit_green ? 'ok' : 'err'">{{ h.kit_green ? '绿' : '红' }}</td>
             <td style="font-family:monospace;font-size:.75rem">{{ h.xor_digest_hex.slice(0,24) }}…</td>
           </tr>
@@ -149,6 +158,8 @@ createApp({
       activeTrace: null,
       formals: [],
       formal: { trace_id: 1, book_no: 'FC-001', version: 2 },
+      formalMsg: '',
+      formalOk: false,
       scrap: [],
       heat: [],
       loading: false,
@@ -182,8 +193,46 @@ createApp({
       this.traces = await r.json();
     },
     selectTrace(t) { this.activeTrace = t; },
+    tapeLabel(t) {
+      const v = t.tape_verdict;
+      if (!v) return '未评';
+      if (v === 'clean') return '齐套';
+      if (v === 'xor_truncated') return '截断@' + (t.tape_tail_offset ?? '?');
+      return v;
+    },
+    tapeClass(t) {
+      if (!t.tape_verdict) return '';
+      return t.tape_verdict === 'clean' ? 'ok' : 'err';
+    },
+    heatTapeLabel(h) {
+      const v = h.tape_verdict;
+      if (!v) return '—';
+      if (v === 'clean') return '齐套';
+      if (v === 'xor_truncated') return '截断';
+      return v;
+    },
+    async confirmLength() {
+      const r = await fetch(`/api/spindle/traces/${this.formal.trace_id}/confirm-length`, { method:'POST', headers: this.headers() });
+      const j = await r.json();
+      this.formalOk = !!j.confirmed;
+      this.formalMsg = j.confirmed
+        ? `带长齐套（${j.tape.actual_len}B），已确认，可入账`
+        : `带长确认失败：${j.reason || j.error || '未知'} — 截断带不得晋升`;
+      await this.loadTraces();
+    },
     async proposeFormal() {
-      await fetch('/api/spindle/formal/propose', { method:'POST', headers: this.headers(), body: JSON.stringify(this.formal) });
+      const r = await fetch('/api/spindle/formal/propose', { method:'POST', headers: this.headers(), body: JSON.stringify(this.formal) });
+      const j = await r.json();
+      this.formalOk = !!j.ok;
+      if (j.ok) {
+        this.formalMsg = j.status === 'already_posted' ? `已入账过（#${j.formal_id}），同带不重复入账` : `已入账 #${j.formal_id}`;
+      } else if (j.error === 'xor_truncated') {
+        this.formalMsg = '校验带截断 — 禁写正式块，已拒写';
+      } else if (j.error === 'length_unconfirmed') {
+        this.formalMsg = '带长未确认 — 请先确认带长';
+      } else {
+        this.formalMsg = `提案被拒：${j.error || '未知'}`;
+      }
       await this.loadFormals();
     },
     async loadFormals() {

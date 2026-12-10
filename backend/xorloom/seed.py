@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 from xorloom import db
 from xorloom.auth import ensure_default_user
 from xorloom.comb.parser import build_header_bytes, build_tooth_record, parse_comb_buffer
+from xorloom.comb.tape_length import assess_tape_length
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures"
 
@@ -54,14 +56,29 @@ def bootstrap_database() -> dict:
     )
     feed_id = feed.lastrowid
     parsed = parse_comb_buffer(stream)
+    tape = assess_tape_length(stream)
     summary = {
         "tooth_count": len(parsed.teeth),
         "spindle_id": parsed.header.spindle_id if parsed.header else 0,
         "scrap": parsed.scrap_reasons,
+        "tape": tape.to_dict(),
     }
     conn.execute(
-        "INSERT INTO cut_traces(feed_id, tooth_count, spindle_id, summary_json, preview_ok) VALUES (?,?,?,?,?)",
-        (feed_id, len(parsed.teeth), summary["spindle_id"], json.dumps(summary, ensure_ascii=False), 1 if parsed.ok else 0),
+        "INSERT INTO cut_traces(feed_id, tooth_count, spindle_id, summary_json, preview_ok, "
+        "tape_verdict, tape_expected_len, tape_actual_len, tape_tail_offset, tape_digest, "
+        "length_confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+        (
+            feed_id,
+            len(parsed.teeth),
+            summary["spindle_id"],
+            json.dumps(summary, ensure_ascii=False),
+            1 if parsed.ok else 0,
+            tape.verdict,
+            tape.expected_len,
+            tape.actual_len,
+            tape.tail_offset,
+            hashlib.sha256(stream).hexdigest(),
+        ),
     )
     conn.execute(
         "INSERT INTO scrap_blocks(feed_id, reason_code, detail) VALUES (?,?,?)",

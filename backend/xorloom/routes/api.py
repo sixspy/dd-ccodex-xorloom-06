@@ -71,6 +71,15 @@ def trace_one(trace_id: int, user=Depends(require_user)) -> dict[str, Any]:
     return row
 
 
+@router.post("/api/spindle/traces/{trace_id}/confirm-length")
+def trace_confirm_length(trace_id: int, user=Depends(require_user)) -> dict[str, Any]:
+    """带长确认：齐套放行入账；截断带确认失败且永不得晋升。"""
+    result = formal_book.confirm_trace_length(trace_id)
+    if result.get("error") == "trace_missing":
+        raise HTTPException(status_code=404, detail="迹不存在")
+    return result
+
+
 class FormalBody(BaseModel):
     trace_id: int
     book_no: str

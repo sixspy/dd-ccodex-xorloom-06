@@ -8,17 +8,20 @@ from xorloom import db
 from xorloom.comb.constants import SCRAP_REASON_LABELS
 
 
-def box_scrap(feed_id: int | None, reason_code: str, detail: str | None = None) -> int:
-    conn = db.connect()
+def box_scrap(feed_id: int | None, reason_code: str, detail: str | None = None, conn=None) -> int:
+    own = conn is None
+    c = conn or db.connect()
     try:
-        cur = conn.execute(
+        cur = c.execute(
             "INSERT INTO scrap_blocks(feed_id, reason_code, detail) VALUES (?,?,?)",
             (feed_id, reason_code, detail),
         )
-        conn.commit()
+        if own:
+            c.commit()
         return int(cur.lastrowid)
     finally:
-        conn.close()
+        if own:
+            c.close()
 
 
 def list_scrap(limit: int = 80) -> list[dict[str, Any]]:

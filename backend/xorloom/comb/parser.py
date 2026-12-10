@@ -12,6 +12,7 @@ from xorloom.comb.constants import (
     REGISTERED_BLACKBOX_VERSIONS,
     TOOTH_MAGIC,
 )
+from xorloom.comb.tape_length import TapeAssessment, assess_tape_length
 from xorloom.comb.width import WidthCursor, read_block_width_be, validate_block_width
 from xorloom.comb.xor_lane import diagnose_xor_lane, verify_record_parity
 
@@ -43,6 +44,7 @@ class ParseOutcome:
     scrap_reasons: list[str] = field(default_factory=list)
     trailing_garbage: bytes = b""
     messages: list[str] = field(default_factory=list)
+    tape: TapeAssessment | None = None
 
 
 def parse_comb_header(buf: bytes, endian: str = "big") -> tuple[CombHeader | None, str | None]:
@@ -94,6 +96,7 @@ def parse_comb_buffer(buf: bytes, endian: str = "big") -> ParseOutcome:
         return out
     assert header is not None
     out.header = header
+    out.tape = assess_tape_length(buf)
     cursor = WidthCursor(offset=HEADER_FIXED_WIDTH, block_width=header.block_width, total_bytes=len(buf))
     idx = 0
     seen_teeth: set[int] = set()
@@ -122,7 +125,12 @@ def parse_comb_buffer(buf: bytes, endian: str = "big") -> ParseOutcome:
     if tail_start < len(buf):
         out.trailing_garbage = buf[tail_start:]
         if out.trailing_garbage:
-            out.scrap_reasons.append("trailing_garbage")
+            if out.tape is not None and out.tape.truncated:
+                # 校验带截断：末块缺后半截，禁写正式块，带尾点亮
+                out.scrap_reasons.append("xor_truncated")
+                out.messages.append(f"tape_truncated_at_{tail_start}")
+            else:
+                out.scrap_reasons.append("trailing_garbage")
     out.ok = len(out.scrap_reasons) == 0 and len(out.teeth) > 0
     return out
 

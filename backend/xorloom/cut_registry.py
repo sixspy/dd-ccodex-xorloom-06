@@ -26,12 +26,12 @@ CUT_CATALOG: list[dict[str, Any]] = [
 ]
 
 
-def record_pending(cut_no: int, payload: dict | None) -> int:
+def record_pending(cut_no: int, payload: dict | None, status: str = "pending") -> int:
     conn = db.connect()
     try:
         cur = conn.execute(
-            "INSERT INTO cut_runs(cut_no, payload_json, status) VALUES (?,?, 'pending')",
-            (cut_no, json.dumps(payload or {}, ensure_ascii=False)),
+            "INSERT INTO cut_runs(cut_no, payload_json, status) VALUES (?,?,?)",
+            (cut_no, json.dumps(payload or {}, ensure_ascii=False), status),
         )
         conn.commit()
         return int(cur.lastrowid)
